@@ -39,7 +39,7 @@ export class IslandScene extends Phaser.Scene {
     this.wasMoving = false;
 
     this.setupNetwork();
-    this.setupChatFocus();
+    this.setupInputLock();
   }
 
   update(time, delta) {
@@ -94,11 +94,12 @@ export class IslandScene extends Phaser.Scene {
       // The server said "no, you can't be there"
       [EVENTS.PLAYER_CORRECT]: ({ x, y }) => this.player?.setPosition(x, y),
       
-      [EVENTS.CHAT_MESSAGE]: ({ playerId, text }) => {
+      [EVENTS.CHAT_MESSAGE]: ({ playerId, text, scope }) => {
+        if (scope !== 'map') return;
         const avatar =
           playerId === this.player?.id ? this.player : this.remotes.getAvatar(playerId);
         avatar?.showBubble(text);
-      },
+       },
     };
 
     for (const [event, fn] of Object.entries(handlers)) socket.on(event, fn);
@@ -115,17 +116,28 @@ export class IslandScene extends Phaser.Scene {
   }
 
     // While you're typing in the chat box, the game must ignore your keys
-    setupChatFocus() {
-        const onFocus = (focused) => {
-        this.input.keyboard.enabled = !focused;
-        if (focused) this.input.keyboard.resetKeys();
-        };
-        eventBus.on('chat:focus', onFocus);
+      // The game ignores your keys while you're typing in chat OR a window is open
+  setupInputLock() {
+    this.locks = { chat: false, modal: false };
 
-        const cleanup = () => eventBus.off('chat:focus', onFocus);
-        this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
-        this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
-    }
+    const apply = () => {
+      const locked = this.locks.chat || this.locks.modal;
+      this.input.keyboard.enabled = !locked;
+      if (locked) this.input.keyboard.resetKeys();
+    };
+    const onChat = (value) => { this.locks.chat = value; apply(); };
+    const onModal = (value) => { this.locks.modal = value; apply(); };
+
+    eventBus.on('chat:focus', onChat);
+    eventBus.on('ui:modal', onModal);
+
+    const cleanup = () => {
+      eventBus.off('chat:focus', onChat);
+      eventBus.off('ui:modal', onModal);
+    };
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
+    this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
+  }
 
     sendMovement(delta, moving) {
         if (!socket.connected) return;

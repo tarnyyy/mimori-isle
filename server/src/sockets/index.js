@@ -1,3 +1,4 @@
+import { registerRooms, leaveRoom } from './rooms.js';
 import { EVENTS } from '@mimori/shared/events.js';
 import { MAPS, BROADCAST_INTERVAL_MS } from '@mimori/shared/constants.js';
 import {
@@ -38,6 +39,7 @@ export function setupSockets(io) {
 
     registerMovement(socket);
     registerChat(io, socket);
+    registerRooms(io, socket);
 
     socket.on(EVENTS.MAP_JOIN, (data) => {
       if (!MAPS.includes(data?.map)) return;
@@ -60,6 +62,7 @@ export function setupSockets(io) {
     });
 
     socket.on('disconnect', () => {
+      leaveRoom(io, socket);
       if (player.map) {
         io.to(roomName(player.map)).emit(EVENTS.PLAYER_LEFT, { id: player.id });
       }

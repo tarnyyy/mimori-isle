@@ -9,4 +9,9 @@ export const EVENTS = {
   CHAT_SEND: 'chat:send',
   CHAT_MESSAGE: 'chat:message',
   NOTICE: 'notice',
+  ROOM_LIST: 'room:list',
+  ROOM_CREATE: 'room:create',
+  ROOM_JOIN: 'room:join',
+  ROOM_LEAVE: 'room:leave',
+  ROOM_UPDATE: 'room:update',
 };

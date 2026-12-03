@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AVATAR_SIZE, getAvatarRects, toCssColor } from '@mimori/shared/avatar.js';
 
-export default function AvatarPreview({ avatar }) {
+export default function AvatarPreview({ avatar, scale = 6 }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -19,6 +19,7 @@ export default function AvatarPreview({ avatar }) {
       className="avatar-canvas"
       width={AVATAR_SIZE.w}
       height={AVATAR_SIZE.h}
+      style={{ width: AVATAR_SIZE.w * scale, height: AVATAR_SIZE.h * scale }}
     />
   );
 }

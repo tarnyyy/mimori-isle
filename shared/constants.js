@@ -14,3 +14,12 @@ export const MAX_MOVE_BUDGET = 60;
 export const CHAT_MAX_LENGTH = 120;
 export const CHAT_COOLDOWN_MS = 1000; // one message per second
 export const BUBBLE_MS = 5000;        // how long a bubble stays up
+
+export const GAMES = ['slides-from-hell'];
+export const GAME_NAMES = { 'slides-from-hell': 'Slides from Hell' };
+
+export const ROOM_CODE_LENGTH = 6;
+export const ROOM_MIN_PLAYERS = 2;
+export const ROOM_MAX_PLAYERS = 6;
+export const ROOM_MAX_ROOMS = 50;           // safety cap for the whole server
+export const ROOM_CREATE_COOLDOWN_MS = 2000;

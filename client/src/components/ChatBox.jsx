@@ -7,7 +7,7 @@ import { CHAT_MAX_LENGTH } from '@mimori/shared/constants.js';
 const MAX_LINES = 50;
 const newKey = () => `${Date.now()}-${Math.random()}`;
 
-export default function ChatBox() {
+export default function ChatBox({ paused = false }) {
   const [lines, setLines] = useState([]);
   const [text, setText] = useState('');
   const [online, setOnline] = useState(socket.connected);
@@ -19,8 +19,10 @@ export default function ChatBox() {
     const addLine = (line) =>
       setLines((old) => [...old.slice(-(MAX_LINES - 1)), line]);
 
-    const onMessage = (msg) =>
+    const onMessage = (msg) => {
+      if (msg.scope !== 'map') return; // room chat belongs to the room window
       addLine({ key: msg.id, name: msg.name, text: msg.text, mine: msg.playerId === socket.id });
+    };
     const onNotice = (msg) => addLine({ key: newKey(), system: true, text: msg.text });
     const onConnect = () => setOnline(true);
     const onDisconnect = () => setOnline(false);
@@ -39,6 +41,7 @@ export default function ChatBox() {
 
   // Pressing Enter anywhere jumps into the chat box
   useEffect(() => {
+    if (paused) return undefined;
     const onKey = (e) => {
       if (e.key === 'Enter' && document.activeElement !== inputRef.current) {
         e.preventDefault();
@@ -47,7 +50,7 @@ export default function ChatBox() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  });
 
   // Keep the newest line in view
   useEffect(() => {
@@ -67,7 +70,7 @@ export default function ChatBox() {
   };
 
   return (
-    <div className="chat">
+    <div className={paused ? 'chat hidden' : 'chat'}>
       <div className="chat-log" ref={logRef}>
         {lines.map((l) => (
           <div key={l.key} className={l.system ? 'line system' : l.mine ? 'line mine' : 'line'}>
