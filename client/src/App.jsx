@@ -1,16 +1,14 @@
 import { useEffect, useState } from 'react';
 import { socket } from './services/socket';
-import { EVENTS } from '@mimori/shared/events.js';
+import { eventBus } from './game/eventBus';
+import GameCanvas from './components/GameCanvas';
 
 export default function App() {
   const [status, setStatus] = useState('connecting...');
-  const [reply, setReply] = useState('');
+  const [nearDoor, setNearDoor] = useState(null);
 
   useEffect(() => {
-    const onConnect = () => {
-      setStatus('connected');
-      socket.emit(EVENTS.HELLO, 'Mimori', (msg) => setReply(msg));
-    };
+    const onConnect = () => setStatus('connected');
     const onDisconnect = () => setStatus('disconnected');
 
     socket.on('connect', onConnect);
@@ -24,11 +22,22 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onEnter = ({ id }) => console.log('enter door:', id);
+
+    eventBus.on('door:near', setNearDoor);
+    eventBus.on('door:enter', onEnter);
+    return () => {
+      eventBus.off('door:near', setNearDoor);
+      eventBus.off('door:enter', onEnter);
+    };
+  }, []);
+
   return (
-    <div style={{ padding: 24 }}>
-      <h1>Mimori Isle</h1>
-      <p>Status: {status}</p>
-      <p>{reply}</p>
+    <div className="stage">
+      <GameCanvas />
+      <div className="hud-top">Mimori Isle &middot; {status}</div>
+      {nearDoor && <div className="hint">Press E to enter {nearDoor.label}</div>}
     </div>
   );
 }
