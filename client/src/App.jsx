@@ -1,43 +1,35 @@
-import { useEffect, useState } from 'react';
-import { socket } from './services/socket';
-import { eventBus } from './game/eventBus';
-import GameCanvas from './components/GameCanvas';
+import { useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useAuthStore } from './store/useAuthStore';
+import Landing from './pages/Landing';
+import Auth from './pages/Auth';
+import AvatarCreator from './pages/AvatarCreator';
+import Play from './pages/Play';
+
+// Keeps logged-out players away from private pages
+function Guard({ needAvatar = false, children }) {
+  const user = useAuthStore((s) => s.user);
+  const ready = useAuthStore((s) => s.ready);
+
+  if (!ready) return <div className="page"><p className="loading">Loading the island...</p></div>;
+  if (!user) return <Navigate to="/auth" replace />;
+  if (needAvatar && !user.avatar) return <Navigate to="/avatar" replace />;
+  return children;
+}
 
 export default function App() {
-  const [status, setStatus] = useState('connecting...');
-  const [nearDoor, setNearDoor] = useState(null);
-
-  useEffect(() => {
-    const onConnect = () => setStatus('connected');
-    const onDisconnect = () => setStatus('disconnected');
-
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-    socket.connect();
-
-    return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onEnter = ({ id }) => console.log('enter door:', id);
-
-    eventBus.on('door:near', setNearDoor);
-    eventBus.on('door:enter', onEnter);
-    return () => {
-      eventBus.off('door:near', setNearDoor);
-      eventBus.off('door:enter', onEnter);
-    };
-  }, []);
+  const init = useAuthStore((s) => s.init);
+  useEffect(() => { init(); }, [init]);
 
   return (
-    <div className="stage">
-      <GameCanvas />
-      <div className="hud-top">Mimori Isle &middot; {status}</div>
-      {nearDoor && <div className="hint">Press E to enter {nearDoor.label}</div>}
-    </div>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={<Landing />} />
+        <Route path="/auth" element={<Auth />} />
+        <Route path="/avatar" element={<Guard><AvatarCreator /></Guard>} />
+        <Route path="/play" element={<Guard needAvatar><Play /></Guard>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   );
 }

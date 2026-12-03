@@ -1,8 +1,13 @@
 import Phaser from 'phaser';
 import {
-  ISLAND, BUILDINGS, TREES, FOUNTAIN, DOORS, SPAWN, PLAYER_SPEED, canWalk,
+  ISLAND, BUILDINGS, TREES, FOUNTAIN, DOORS, PLAYER_SPEED, canWalk,
 } from '@mimori/shared/islandMap.js';
+import { EVENTS } from '@mimori/shared/events.js';
+import { MAP_ISLAND, MOVE_SEND_INTERVAL_MS } from '@mimori/shared/constants.js';
 import { eventBus } from '../eventBus';
+import { socket } from '../../services/socket';
+import { Avatar } from '../entities/Avatar';
+import { RemotePlayers } from '../entities/RemotePlayers';
 
 const ROOF = { games: 0x7bd88f, shell: 0xa9c8ff, cafe: 0xffb3d1 };
 const LABEL_STYLE = { fontSize: '14px', color: '#33415c', fontFamily: 'monospace' };
@@ -13,30 +18,149 @@ export class IslandScene extends Phaser.Scene {
   }
 
   create() {
-    // Let normal typing work in page inputs later (chat)
     this.input.keyboard.disableGlobalCapture();
 
     this.drawGround();
     BUILDINGS.forEach((b) => this.drawBuilding(b));
     TREES.forEach((t) => this.drawTree(t));
     this.drawFountain();
-    this.createPlayer();
 
-    this.cursors = this.input.keyboard.createCursorKeys();
-    this.keys = this.input.keyboard.addKeys('W,A,S,D,E');
+     // The "false" turns off key capture, so the browser still lets you type these letters
+    this.cursors = this.input.keyboard.addKeys(
+        { up: 'UP', down: 'DOWN', left: 'LEFT', right: 'RIGHT' },
+        false
+    );
+    this.keys = this.input.keyboard.addKeys('W,A,S,D,E', false);
     this.nearDoor = null;
+
+    this.player = null; // we appear once the server welcomes us
+    this.remotes = new RemotePlayers(this);
+    this.sendTimer = 0;
+    this.wasMoving = false;
+
+    this.setupNetwork();
+    this.setupChatFocus();
   }
 
   update(time, delta) {
-    this.movePlayer(Math.min(delta, 50));
+    const dt = Math.min(delta, 50);
 
-    // Depth sorting: the lower you are on screen, the more "in front" you are
-    this.player.setDepth(this.player.y);
-    this.shadow.setPosition(this.player.x, this.player.y - 2).setDepth(this.player.y - 0.5);
+    this.remotes.update(time, dt);
+    if (!this.player) return;
 
+    const moving = this.movePlayer(dt);
+    this.player.setMoving(moving);
+    this.player.tick(time);
+
+    this.sendMovement(dt, moving);
     this.checkDoors();
   }
 
+  // ---------- networking ----------
+
+  setupNetwork() {
+    const join = () => socket.emit(EVENTS.MAP_JOIN, { map: MAP_ISLAND });
+
+    const handlers = {
+      connect: join,
+
+      disconnect: () => {
+        this.remotes.clear();
+        this.destroyPlayer();
+        this.emitCount();
+      },
+
+      [EVENTS.MAP_STATE]: ({ you, players }) => {
+        this.remotes.clear();
+        this.destroyPlayer();
+        this.player = new Avatar(this, you);
+        players.forEach((p) => this.remotes.add(p));
+        eventBus.emit('player:you', { name: you.name });
+        this.emitCount();
+      },
+
+      [EVENTS.PLAYER_JOINED]: (p) => {
+        this.remotes.add(p);
+        this.emitCount();
+      },
+
+      [EVENTS.PLAYER_LEFT]: ({ id }) => {
+        this.remotes.remove(id);
+        this.emitCount();
+      },
+
+      [EVENTS.PLAYERS_UPDATE]: (list) => this.remotes.applyUpdates(list),
+
+      // The server said "no, you can't be there"
+      [EVENTS.PLAYER_CORRECT]: ({ x, y }) => this.player?.setPosition(x, y),
+      
+      [EVENTS.CHAT_MESSAGE]: ({ playerId, text }) => {
+        const avatar =
+          playerId === this.player?.id ? this.player : this.remotes.getAvatar(playerId);
+        avatar?.showBubble(text);
+      },
+    };
+
+    for (const [event, fn] of Object.entries(handlers)) socket.on(event, fn);
+
+    // Remove the listeners when this scene goes away
+    const cleanup = () => {
+      for (const [event, fn] of Object.entries(handlers)) socket.off(event, fn);
+    };
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
+    this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
+
+    // If we're already connected, join now. Otherwise 'connect' will do it.
+    if (socket.connected) join();
+  }
+
+    // While you're typing in the chat box, the game must ignore your keys
+    setupChatFocus() {
+        const onFocus = (focused) => {
+        this.input.keyboard.enabled = !focused;
+        if (focused) this.input.keyboard.resetKeys();
+        };
+        eventBus.on('chat:focus', onFocus);
+
+        const cleanup = () => eventBus.off('chat:focus', onFocus);
+        this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
+        this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
+    }
+
+    sendMovement(delta, moving) {
+        if (!socket.connected) return;
+
+        this.sendTimer += delta;
+        const justChanged = moving !== this.wasMoving;
+
+        if (!moving && !justChanged) return; // standing still: send nothing
+        if (!justChanged && this.sendTimer < MOVE_SEND_INTERVAL_MS) return;
+
+        this.sendTimer = 0;
+        this.wasMoving = moving;
+
+        // "volatile" means it's fine to drop this message if the network is busy.
+        // The final "I stopped" message is sent normally so it isn't lost.
+        const channel = moving ? socket.volatile : socket;
+        channel.emit(EVENTS.PLAYER_MOVE, {
+        x: Math.round(this.player.x * 10) / 10,
+        y: Math.round(this.player.y * 10) / 10,
+        moving,
+    });
+  }
+
+  emitCount() {
+    eventBus.emit('players:count', this.remotes.size + (this.player ? 1 : 0));
+  }
+
+  destroyPlayer() {
+    this.player?.destroy();
+    this.player = null;
+  }
+
+  // ---------- movement ----------
+
+  // Returns true if the player actually moved this frame
   movePlayer(delta) {
     const left = this.cursors.left.isDown || this.keys.A.isDown;
     const right = this.cursors.right.isDown || this.keys.D.isDown;
@@ -45,17 +169,24 @@ export class IslandScene extends Phaser.Scene {
 
     let dx = (right ? 1 : 0) - (left ? 1 : 0);
     let dy = (down ? 1 : 0) - (up ? 1 : 0);
-    if (dx === 0 && dy === 0) return;
+    if (dx === 0 && dy === 0) return false;
 
-    // Normalize so diagonals aren't faster, and scale by elapsed time
     const length = Math.hypot(dx, dy);
     const step = (PLAYER_SPEED * delta) / 1000;
     dx = (dx / length) * step;
     dy = (dy / length) * step;
 
-    // Try each axis separately so you slide along walls instead of sticking
-    if (canWalk(this.player.x + dx, this.player.y)) this.player.x += dx;
-    if (canWalk(this.player.x, this.player.y + dy)) this.player.y += dy;
+    const oldX = this.player.x;
+    const oldY = this.player.y;
+    let newX = oldX;
+    let newY = oldY;
+
+    // Each axis separately, so you slide along walls
+    if (canWalk(oldX + dx, oldY)) newX += dx;
+    if (canWalk(newX, oldY + dy)) newY += dy;
+
+    this.player.setPosition(newX, newY);
+    return newX !== oldX || newY !== oldY;
   }
 
   checkDoors() {
@@ -73,35 +204,24 @@ export class IslandScene extends Phaser.Scene {
     }
   }
 
-  createPlayer() {
-    // Draw a tiny character once, then turn it into a reusable texture
-    const g = this.make.graphics({ x: 0, y: 0, add: false });
-    g.fillStyle(0xff9ecb); g.fillRect(4, 14, 16, 20);          // body
-    g.fillStyle(0xffe0c2); g.fillRect(2, 0, 20, 16);           // head
-    g.fillStyle(0x33415c); g.fillRect(7, 6, 3, 3); g.fillRect(14, 6, 3, 3); // eyes
-    g.generateTexture('player', 24, 36);
-    g.destroy();
-
-    this.shadow = this.add.ellipse(SPAWN.x, SPAWN.y, 22, 8, 0x000000, 0.2);
-    this.player = this.add.image(SPAWN.x, SPAWN.y, 'player').setOrigin(0.5, 1);
-  }
+  // ---------- drawing (unchanged from session 2) ----------
 
   drawGround() {
     const g = this.add.graphics().setDepth(0);
-    g.fillStyle(0xf6e7b4); // sand ring
+    g.fillStyle(0xf6e7b4);
     g.fillEllipse(ISLAND.cx, ISLAND.cy, ISLAND.rx * 2 + 24, ISLAND.ry * 2 + 24);
-    g.fillStyle(0x9be37a); // grass
+    g.fillStyle(0x9be37a);
     g.fillEllipse(ISLAND.cx, ISLAND.cy, ISLAND.rx * 2, ISLAND.ry * 2);
-    g.fillStyle(0xe9dcc3); // plaza
+    g.fillStyle(0xe9dcc3);
     g.fillEllipse(FOUNTAIN.x, FOUNTAIN.y - 4, 300, 150);
   }
 
   drawBuilding(b) {
     const g = this.add.graphics();
     const top = b.y - b.height;
-    g.fillStyle(0xffffff); g.fillRect(b.x, top, b.w, b.height + b.h);          // walls
-    g.fillStyle(ROOF[b.id]); g.fillRect(b.x - 6, top - 14, b.w + 12, 24);      // roof
-    g.fillStyle(0x8a6d4b); g.fillRect(b.x + b.w / 2 - 10, b.y + b.h - 28, 20, 28); // door
+    g.fillStyle(0xffffff); g.fillRect(b.x, top, b.w, b.height + b.h);
+    g.fillStyle(ROOF[b.id]); g.fillRect(b.x - 6, top - 14, b.w + 12, 24);
+    g.fillStyle(0x8a6d4b); g.fillRect(b.x + b.w / 2 - 10, b.y + b.h - 28, 20, 28);
     g.setDepth(b.y + b.h);
 
     this.add.text(b.x + b.w / 2, top - 30, b.label, LABEL_STYLE)
@@ -111,18 +231,18 @@ export class IslandScene extends Phaser.Scene {
 
   drawTree(t) {
     const g = this.add.graphics();
-    g.fillStyle(0x8a6d4b); g.fillRect(t.x - 4, t.y - 16, 8, 16);  // trunk
-    g.fillStyle(0x4fb36b); g.fillCircle(t.x, t.y - 34, 24);       // leaves
+    g.fillStyle(0x8a6d4b); g.fillRect(t.x - 4, t.y - 16, 8, 16);
+    g.fillStyle(0x4fb36b); g.fillCircle(t.x, t.y - 34, 24);
     g.setDepth(t.y);
   }
 
   drawFountain() {
     const f = FOUNTAIN;
     const g = this.add.graphics();
-    g.fillStyle(0xcfd8e3); g.fillEllipse(f.x, f.y - 12, 84, 40);   // basin
-    g.fillStyle(0x7fd3f7); g.fillEllipse(f.x, f.y - 14, 66, 26);   // water
-    g.fillStyle(0xcfd8e3); g.fillRect(f.x - 5, f.y - 44, 10, 30);  // pillar
-    g.fillStyle(0xffe066); g.fillCircle(f.x, f.y - 48, 7);         // star
+    g.fillStyle(0xcfd8e3); g.fillEllipse(f.x, f.y - 12, 84, 40);
+    g.fillStyle(0x7fd3f7); g.fillEllipse(f.x, f.y - 14, 66, 26);
+    g.fillStyle(0xcfd8e3); g.fillRect(f.x - 5, f.y - 44, 10, 30);
+    g.fillStyle(0xffe066); g.fillCircle(f.x, f.y - 48, 7);
     g.setDepth(f.y);
   }
 }
